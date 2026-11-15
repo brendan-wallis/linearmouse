@@ -1,0 +1,90 @@
+#!/bin/bash -e
+#
+# Merge the latest upstream LinearMouse release into this branch, build it
+# signed with the local Signing.xcconfig, and replace /Applications/LinearMouse.app.
+# Settings carry over because the build keeps the official bundle identifier.
+#
+# Usage: Scripts/update-local-build [--check] [--force] [tag]
+#   --check  only report whether a newer upstream release exists
+#   --force  rebuild and reinstall even if already on the latest release
+
+cd "$(dirname "$0")/.."
+
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+BRANCH=mchose-battery
+SUFFIX=mchose
+APP=/Applications/LinearMouse.app
+DERIVED_DATA="$PWD/build/local-release"
+BACKUP_DIR="$HOME/LinearMouse-backups"
+
+CHECK_ONLY=
+FORCE=
+TAG=
+for arg in "$@"; do
+    case "$arg" in
+    --check) CHECK_ONLY=1 ;;
+    --force) FORCE=1 ;;
+    *) TAG="$arg" ;;
+    esac
+done
+
+git remote get-url upstream >/dev/null 2>&1 ||
+    git remote add upstream https://github.com/linearmouse/linearmouse.git
+git fetch --quiet upstream --tags
+
+if [[ -z "$TAG" ]]; then
+    # Latest stable release, ignoring betas.
+    TAG=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+fi
+VERSION="${TAG#v}-$SUFFIX"
+INSTALLED=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || true)
+
+if [[ "$INSTALLED" == "$VERSION" && -z "$FORCE" ]]; then
+    echo "Already on $VERSION."
+    exit 0
+fi
+if [[ -n "$CHECK_ONLY" ]]; then
+    echo "Update available: $INSTALLED -> $VERSION"
+    exit 10
+fi
+
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    echo "Working tree has uncommitted changes; commit or stash them first." >&2
+    exit 1
+fi
+
+git checkout --quiet "$BRANCH"
+if ! git merge --no-edit "$TAG"; then
+    git merge --abort
+    echo "Merging $TAG conflicts with $BRANCH. Resolve it by hand." >&2
+    exit 2
+fi
+
+xcodebuild test -project LinearMouse.xcodeproj -scheme LinearMouse \
+    -derivedDataPath build/dd -quiet
+
+xcodebuild build -project LinearMouse.xcodeproj -scheme LinearMouse \
+    -configuration Release -derivedDataPath "$DERIVED_DATA" -quiet \
+    PRODUCT_BUNDLE_IDENTIFIER=com.lujjjh.LinearMouse \
+    ASSETCATALOG_COMPILER_APPICON_NAME=AppIcon \
+    CURRENT_PROJECT_VERSION="$VERSION"
+
+BUILT="$DERIVED_DATA/Build/Products/Release/LinearMouse.app"
+codesign --verify --strict "$BUILT"
+
+mkdir -p "$BACKUP_DIR"
+if [[ -d "$APP" ]]; then
+    ditto -c -k --keepParent "$APP" "$BACKUP_DIR/LinearMouse-${INSTALLED:-unknown}.zip"
+fi
+cp ~/.config/linearmouse/linearmouse.json "$BACKUP_DIR/linearmouse.json" 2>/dev/null || true
+
+pkill -x LinearMouse || true
+sleep 1
+rm -rf "$APP"
+ditto "$BUILT" "$APP"
+# Keep Sparkle from replacing this build with the official one.
+defaults write com.lujjjh.LinearMouse SUAutomaticallyUpdate -bool false
+open "$APP"
+
+git push --quiet origin "$BRANCH" || echo "Push failed; the merge is only local." >&2
+echo "Installed LinearMouse $VERSION."
