@@ -281,6 +281,9 @@ class DeviceManager: ObservableObject {
             receiverPairedDeviceIdentities.removeValue(forKey: locationID)
             receiverWakeRediscoveryRequests[locationID] = ReceiverRediscoveryRequest()
         }
+        for device in receiverDevices {
+            device.setLogicalDeviceRouteSuspended(true)
+        }
 
         lastActiveDeviceId = nil
         lastActiveDeviceRef = nil
@@ -902,11 +905,8 @@ class DeviceManager: ObservableObject {
     /// It seems that extenal Trackpads do not trigger to `IOHIDDevice`'s inputValueCallback.
     /// That's why we need to observe events from `DeviceManager` too.
     private func eventReceived(_: PointerDeviceManager, _ pointerDevice: PointerDevice, _ event: IOHIDEvent) {
-        guard let physicalDevice = pointerDeviceToDevice[pointerDevice] else {
-            return
-        }
-
-        guard IOHIDEventGetType(event) == kIOHIDEventTypeScroll else {
+        guard let physicalDevice = pointerDeviceToDevice[pointerDevice],
+              IOHIDEventGetType(event) == kIOHIDEventTypeScroll else {
             return
         }
 
@@ -925,11 +925,8 @@ class DeviceManager: ObservableObject {
 
     func deviceFromCGEvent(_ cgEvent: CGEvent) -> Device? {
         // Issue: https://github.com/linearmouse/linearmouse/issues/677#issuecomment-1938208542
-        guard ![.flagsChanged, .keyDown, .keyUp].contains(cgEvent.type) else {
-            return eventDeviceSnapshot.device(for: nil)
-        }
-
-        guard let ioHIDEvent = CGEventCopyIOHIDEvent(cgEvent) else {
+        guard ![.flagsChanged, .keyDown, .keyUp].contains(cgEvent.type),
+              let ioHIDEvent = CGEventCopyIOHIDEvent(cgEvent) else {
             return eventDeviceSnapshot.device(for: nil)
         }
 
@@ -981,31 +978,34 @@ class DeviceManager: ObservableObject {
 
     func updateLogitechDeviceSettings(for device: Device) {
         guard state == .running,
-              device.vendorID == LogitechHIDPPDeviceMetadataProvider.Constants.vendorID
-        else {
-            return
-        }
-
-        guard updateLogitechReceiverDiscovery(for: device).isReady else {
+              device.vendorID == LogitechHIDPPDeviceMetadataProvider.Constants.vendorID,
+              updateLogitechReceiverDiscovery(for: device).isReady else {
             return
         }
 
         device.logitechSettingsReconciler.apply(configuredLogitechScheme(for: device))
     }
 
+    /// Hardware settings of the physical device, overridden by those of the
+    /// device behind it that is currently in use.
     private func configuredLogitechScheme(for device: Device) -> Scheme {
         let schemes = ConfigurationState.shared.configuration.schemes
-        guard case let .at(index) = schemes.schemeIndex(
-            ofDevice: device,
-            ofApp: nil,
-            ofProcessPath: nil,
-            ofProcessName: nil,
-            ofDisplay: nil
-        ) else {
-            return Scheme()
+        var mergedScheme = Scheme()
+        for matcher in DeviceMatcher.candidates(of: device).reversed() {
+            guard case let .at(index) = schemes.schemeIndex(
+                ofDeviceMatcher: matcher,
+                ofApp: nil,
+                ofProcessPath: nil,
+                ofProcessName: nil,
+                ofDisplay: nil
+            ) else {
+                continue
+            }
+
+            schemes[index].merge(into: &mergedScheme)
         }
 
-        return schemes[index]
+        return mergedScheme
     }
 
     private func finishDeviceLifecycleTeardown() {
@@ -1031,13 +1031,8 @@ class DeviceManager: ObservableObject {
         defer { IOServiceClose(handle) }
 
         var valueRef: Unmanaged<CFTypeRef>?
-        guard IOHIDCopyCFTypeParameter(handle, key as CFString, &valueRef) == KERN_SUCCESS else {
-            return nil
-        }
-        guard let valueRefUnwrapped = valueRef else {
-            return nil
-        }
-        guard let value = valueRefUnwrapped.takeRetainedValue() as? T else {
+        guard IOHIDCopyCFTypeParameter(handle, key as CFString, &valueRef) == KERN_SUCCESS,
+              let valueRefUnwrapped = valueRef, let value = valueRefUnwrapped.takeRetainedValue() as? T else {
             return nil
         }
         return value
@@ -1094,10 +1089,8 @@ class DeviceManager: ObservableObject {
             return (true, device.updateLogitechReceiverDiscovery(nil))
         }
 
-        guard let locationID = device.pointerDevice.locationID else {
-            return (false, nil)
-        }
-        guard receiverWakeRediscoveryRequests[locationID] == nil else {
+        guard let locationID = device.pointerDevice.locationID,
+              receiverWakeRediscoveryRequests[locationID] == nil else {
             return (false, nil)
         }
         guard let identities = receiverPairedDeviceIdentities[locationID] else {
@@ -1134,6 +1127,18 @@ class DeviceManager: ObservableObject {
         }
 
         return receiverPairedDeviceIdentities[locationID] ?? []
+    }
+
+    /// Whether receiver discovery has published the devices behind `device`,
+    /// even if there are none. False for devices that are not receivers.
+    func hasDiscoveredReceiverDevices(for device: Device) -> Bool {
+        guard shouldMonitorReceiver(device),
+              let locationID = device.pointerDevice.locationID
+        else {
+            return false
+        }
+
+        return receiverPairedDeviceIdentities[locationID] != nil
     }
 
     func preferredName(for device: Device, fallback: String? = nil) -> String {
@@ -1183,7 +1188,10 @@ class DeviceManager: ObservableObject {
 
         let identitiesDescription = identities.map { identity in
             let battery = identity.batteryLevel.map(String.init) ?? "(nil)"
-            return "slot=\(identity.slot) name=\(identity.name) battery=\(battery)"
+            let productID = identity.productID.map { String(format: "0x%04X", $0) } ?? "(nil)"
+            // Enough to tell devices apart in shared logs.
+            let serialNumber = identity.serialNumber.map { "…" + $0.suffix(4) } ?? "(nil)"
+            return "slot=\(identity.slot) name=\(identity.name) productID=\(productID) serial=\(serialNumber) battery=\(battery)"
         }
         .joined(separator: ", ")
 
@@ -1205,6 +1213,9 @@ class DeviceManager: ObservableObject {
 
             let previousRoute = device.logitechReceiverRouteSnapshot
             let discovery = updateLogitechReceiverDiscovery(for: device)
+            if completedWakeRediscovery {
+                device.setLogicalDeviceRouteSuspended(false)
+            }
             let deviceIdentifier = ObjectIdentifier(device)
             let wakeRecoveryPending = receiverWakeHardwareSuspensions[deviceIdentifier] != nil
             let resumedAfterWake: Bool
@@ -1220,6 +1231,10 @@ class DeviceManager: ObservableObject {
 
             guard allowsDeviceWork else {
                 continue
+            }
+            if previousRoute != device.logitechReceiverRouteSnapshot || completedWakeRediscovery {
+                // Schemes may match the device behind the receiver.
+                updatePointerSpeed(for: device)
             }
             guard discovery.isReady, let route = device.logitechReceiverRouteSnapshot else {
                 if !wakeRecoveryPending, !identities.isEmpty {

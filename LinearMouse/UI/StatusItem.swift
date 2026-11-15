@@ -128,13 +128,14 @@ class StatusItem: NSObject, NSMenuDelegate {
             .store(in: &subscriptions)
 
         updateOpenSettingsForFrontmostApplicationItem()
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.updateOpenSettingsForFrontmostApplicationItem()
-        }
+        NSWorkspace.shared
+            .notificationCenter
+            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateOpenSettingsForFrontmostApplicationItem()
+            }
+            .store(in: &subscriptions)
 
         AccessibilityPermission.pollingUntilEnabled { [weak self] in
             self?.setup()
@@ -228,12 +229,8 @@ class StatusItem: NSObject, NSMenuDelegate {
 
     static func menuBarBatteryTitle(currentBatteryLevel: Int?, mode: MenuBarBatteryDisplayMode) -> String? {
         guard let threshold = mode.threshold,
-              let currentBatteryLevel
-        else {
-            return nil
-        }
-
-        guard currentBatteryLevel <= threshold else {
+              let currentBatteryLevel,
+              currentBatteryLevel <= threshold else {
             return nil
         }
 

@@ -21,15 +21,11 @@ class DeviceState: ObservableObject {
 
     @Published var currentDeviceRef: WeakRef<Device>? {
         didSet {
-            guard !isUpdatingCurrentDeviceRef else {
+            guard !isUpdatingCurrentDeviceRef, !Defaults[.autoSwitchToActiveDevice] else {
                 return
             }
 
-            guard !Defaults[.autoSwitchToActiveDevice] else {
-                return
-            }
-
-            let currentDeviceMatcher = currentDeviceRef?.value.map { DeviceMatcher(of: $0) }
+            let currentDeviceMatcher = currentDeviceRef?.value.map { DeviceMatcher(activeOf: $0) }
             guard Defaults[.selectedDevice] != currentDeviceMatcher else {
                 return
             }
@@ -65,6 +61,14 @@ class DeviceState: ObservableObject {
                 self?.updateCurrentDevice()
             }
             .store(in: &subscriptions)
+
+        // The device in use behind a receiver changes with its connections.
+        deviceManager.$receiverPairedDeviceIdentities
+            .debounce(for: 0.1, scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateCurrentDevice()
+            }
+            .store(in: &subscriptions)
     }
 }
 
@@ -83,25 +87,21 @@ extension DeviceState {
         isUpdatingCurrentDeviceRef = false
     }
 
+    /// The device in use, which may be a device behind a receiver.
     private func exactMatcher(of deviceRef: WeakRef<Device>?) -> DeviceMatcher? {
-        deviceRef?.value.map { DeviceMatcher(of: $0) }
+        deviceRef?.value.map { DeviceMatcher(activeOf: $0) }
     }
 
     private func updateCurrentDeviceRef(lastActiveDeviceRef: WeakRef<Device>?) {
-        guard !Defaults[.autoSwitchToActiveDevice] else {
-            setCurrentDeviceRef(lastActiveDeviceRef)
-            currentDeviceMatcher = exactMatcher(of: lastActiveDeviceRef)
-            return
-        }
-
-        guard let userSelectedDevice = Defaults[.selectedDevice] else {
+        guard !Defaults[.autoSwitchToActiveDevice], let userSelectedDevice = Defaults[.selectedDevice] else {
             setCurrentDeviceRef(lastActiveDeviceRef)
             currentDeviceMatcher = exactMatcher(of: lastActiveDeviceRef)
             return
         }
 
         let matchedDeviceRef = deviceManager.devices
-            .first { userSelectedDevice.match(with: $0) }
+            // The saved selection may carry the name one connection reported.
+            .first { userSelectedDevice.condition.match(with: $0) }
             .map { WeakRef($0) }
 
         setCurrentDeviceRef(matchedDeviceRef ?? lastActiveDeviceRef)
