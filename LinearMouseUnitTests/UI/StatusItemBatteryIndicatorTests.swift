@@ -7,6 +7,18 @@ import PointerKit
 import XCTest
 
 final class StatusItemBatteryIndicatorTests: XCTestCase {
+    func testMenuBarBatteryLevelIsLowestConnectedDevice() {
+        XCTAssertEqual(
+            StatusItem.menuBarBatteryLevel(connectedBatteryLevels: [95, 40, 72], currentDeviceBatteryLevel: 95),
+            40
+        )
+    }
+
+    func testMenuBarBatteryLevelFallsBackToCurrentDevice() {
+        XCTAssertEqual(StatusItem.menuBarBatteryLevel(connectedBatteryLevels: [], currentDeviceBatteryLevel: 63), 63)
+        XCTAssertNil(StatusItem.menuBarBatteryLevel(connectedBatteryLevels: [], currentDeviceBatteryLevel: nil))
+    }
+
     func testMenuBarBatteryTitleDisabledReturnsNil() {
         XCTAssertNil(StatusItem.menuBarBatteryTitle(currentBatteryLevel: 12, mode: .off))
     }

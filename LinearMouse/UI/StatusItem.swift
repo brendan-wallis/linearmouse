@@ -166,7 +166,10 @@ class StatusItem: NSObject, NSMenuDelegate {
     }
 
     private func updateStatusItemPresentation() {
-        let currentBatteryLevel = currentDeviceBatteryLevel()
+        let currentBatteryLevel = Self.menuBarBatteryLevel(
+            connectedBatteryLevels: BatteryDeviceMonitor.shared.devices.map(\.batteryLevel),
+            currentDeviceBatteryLevel: currentDeviceBatteryLevel()
+        )
         let menuBarBatteryDisplayMode = Defaults[.menuBarBatteryDisplayMode]
         let shouldBeVisible = Self.menuBarIsVisible(
             currentBatteryLevel: currentBatteryLevel,
@@ -225,6 +228,12 @@ class StatusItem: NSObject, NSMenuDelegate {
 
     static func menuBarBatteryDevice<T: AnyObject>(activeDeviceRef: WeakRef<T>?, selectedDeviceRef: WeakRef<T>?) -> T? {
         activeDeviceRef?.value ?? selectedDeviceRef?.value
+    }
+
+    /// Shows the lowest level among connected battery devices, so whichever
+    /// device needs charging first is the one the menu bar reports.
+    static func menuBarBatteryLevel(connectedBatteryLevels: [Int], currentDeviceBatteryLevel: Int?) -> Int? {
+        (connectedBatteryLevels + [currentDeviceBatteryLevel].compactMap(\.self)).min()
     }
 
     static func menuBarBatteryTitle(currentBatteryLevel: Int?, mode: MenuBarBatteryDisplayMode) -> String? {
